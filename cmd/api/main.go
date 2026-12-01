@@ -13,6 +13,7 @@ import (
 	"github.com/matin-sp/-online-library-management-system/internal/cache"
 	"github.com/matin-sp/-online-library-management-system/internal/handler"
 	"github.com/matin-sp/-online-library-management-system/internal/middleware"
+	"github.com/matin-sp/-online-library-management-system/internal/queue"
 	"github.com/matin-sp/-online-library-management-system/internal/repository"
 	"github.com/matin-sp/-online-library-management-system/internal/service"
 )
@@ -87,13 +88,36 @@ func main() {
 	bookCopyHandler := handler.NewBookCopyHandler(bookCopyService)
 	// --- END BOOK COPY FEATURE ---
 
+	// --- QUEUE FEATURE (RabbitMQ) ---
+	// Optional, like Redis: without RABBITMQ_URL the application still works,
+	// it just does not queue any emails. If RabbitMQ is down at startup, the
+	// publisher tries to connect again every time it has a message to send.
+	var publisher queue.Publisher = queue.NoopPublisher{}
+	if rabbitURL := os.Getenv("RABBITMQ_URL"); rabbitURL == "" {
+		log.Println("WARNING: RABBITMQ_URL is empty, return emails are disabled")
+	} else {
+		queueName := os.Getenv("RABBITMQ_QUEUE")
+		if queueName == "" {
+			queueName = queue.DefaultQueueName
+		}
+		rabbit := queue.NewRabbitMQPublisher(rabbitURL, queueName)
+		defer rabbit.Close()
+		if err := rabbit.Connect(); err != nil {
+			log.Println("WARNING: RabbitMQ is not reachable, will retry when a message is sent:", err)
+		} else {
+			fmt.Println("Successfully connected to RabbitMQ!")
+		}
+		publisher = rabbit
+	}
+	// --- END QUEUE FEATURE ---
+
 	// --- LOAN FEATURE ---
 	// The loan service owns the database transaction, so it receives db itself.
 	// The loan and fine repositories keep no db: they work on whatever
 	// Queryer (db or tx) the service gives them.
 	loanRepo := repository.NewLoanRepository()
 	fineRepo := repository.NewFineRepository()
-	loanService := service.NewLoanService(db, userRepo, bookCopyRepo, loanRepo, fineRepo)
+	loanService := service.NewLoanService(db, userRepo, bookCopyRepo, loanRepo, fineRepo, publisher)
 	loanHandler := handler.NewLoanHandler(loanService)
 	// --- END LOAN FEATURE ---
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/matin-sp/-online-library-management-system/internal/model"
+	"github.com/matin-sp/-online-library-management-system/internal/queue"
 	"github.com/matin-sp/-online-library-management-system/internal/repository"
 )
 
@@ -28,6 +29,10 @@ type LoanService struct {
 	books *repository.BookCopyRepository
 	loans *repository.LoanRepository
 	fines *repository.FineRepository
+
+	// publisher sends the "book returned" message to RabbitMQ. It is used only
+	// AFTER the database transaction has been committed.
+	publisher queue.Publisher
 }
 
 func NewLoanService(
@@ -36,10 +41,13 @@ func NewLoanService(
 	books *repository.BookCopyRepository,
 	loans *repository.LoanRepository,
 	fines *repository.FineRepository,
+	publisher queue.Publisher,
 ) *LoanService {
-	return &LoanService{db: db, users: users, books: books, loans: loans, fines: fines}
+	if publisher == nil {
+		publisher = queue.NoopPublisher{} // never leave a nil interface behind
+	}
+	return &LoanService{db: db, users: users, books: books, loans: loans, fines: fines, publisher: publisher}
 }
-
 
 func (s *LoanService) Borrow(userID, copyID int) (*model.Loan, error) {
 	limits := borrowLimitsFor(userID)
@@ -200,5 +208,10 @@ func (s *LoanService) Return(loanID int) (*ReturnResult, error) {
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+
+	// 10. The return is now permanent. Tell the queue (the email is sent later,
+	// by the worker). This comes AFTER Commit on purpose: if RabbitMQ is down,
+	// the return itself must still succeed. See loan_notify.go.
+	s.announceReturn(result)
 	return result, nil
 }
